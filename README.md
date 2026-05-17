@@ -1,140 +1,112 @@
-# Network Block Device (NBD) Lab Setup with Vagrant & VirtualBox
+# Network Block Device (NBD) Storage Architecture
 
-A complete step-by-step guide to deploying and configuring a **Network Block Device (NBD)** storage architecture using Vagrant VMs on Linux. This repository documents the entire process, including advanced kernel-level troubleshooting, host virtualization fixes, and network file system deployment.
+A complete, step-by-step guide to deploying and configuring a **Network Block Device (NBD)** storage architecture using Vagrant and VirtualBox. This project demonstrates how to provision block-level storage over a network, formatted and mounted on a client machine.
 
 ---
 
 ## 🏗️ Architecture Overview
 
-The lab environment consists of two virtualized nodes managed via Vagrant and provisioned with Oracle VM VirtualBox:
+The infrastructure consists of two virtualized nodes provisioned via Vagrant:
 
-* **`nbd_server`** (`192.168.56.10`): Hosts raw block storage allocations and exports them over the network.
-* **`nbd_client`**: Connects to the remote server over TCP/IP, attaches the raw network device locally (`/dev/nbd0`), formats it, and mounts it into the local user space.
+* **`nbd_server`** (`192.168.56.10`): Acts as the storage backend, hosting raw block storage allocations and exporting them over the TCP/IP network.
+* **`nbd_client`**: The consumer node that connects to the remote server, attaches the raw network device locally (`/dev/nbd0`), formats it, and mounts it into the local user space.
 
 ---
 
-## 🛠️ Phase 1: Host Machine Troubleshooting & Prerequisites
+## 📋 Prerequisites
 
-Before provisioning the nodes, critical host-level CPU virtualization (`AMD-V`) resource locks and kernel configurations must be resolved.
+Before starting, ensure you have the following installed on your host machine:
+* [Vagrant](https://www.vagrantup.com/)
+* [Oracle VM VirtualBox](https://www.virtualbox.org/)
+* Linux/Unix Terminal
 
-### 1. Fix VirtualBox Kernel Modules & Permissions
-Reinstall VirtualBox Dynamic Kernel Module Support (DKMS) and assign your host user to the VirtualBox users group:
+---
+
+## 🚀 Deployment Guide
+
+### Step 1: Provision the Infrastructure
+Clone the repository, navigate to the project directory, and spin up the Vagrant nodes:
 ```bash
-sudo apt update
-sudo apt install --reinstall virtualbox virtualbox-dkms virtualbox-ext-pack -y
-sudo usermod -aG vboxusers $USER
-
-2. Resolve CPU Virtualization Lock (VERR_SVM_IN_USE)
-
-If Docker, KVM, or Libvirt are running on the host, they will monopolize the AMD-V hardware extensions. Safely stop conflicting daemons and reboot the host machine:
-Bash
-
-sudo systemctl stop libvirtd.socket libvirtd-ro.socket libvirtd-admin.socket libvirtd
-sudo systemctl stop docker docker.socket
-sudo reboot
-
-3. Spin Up the Vagrant Nodes
-
-Once your host machine reboots, open your terminal, navigate to the project directory, and provision the lab:
-Bash
-
-cd ~/nbd-lab
+git clone [https://github.com/wafiur06/NBD_Setup.git](https://github.com/wafiur06/NBD_Setup.git)
+cd NBD_Setup
 vagrant up
+```
 
-🖥️ Phase 2: NBD Server Configuration (nbd_server)
+### Step 2: NBD Server Configuration (nbd_server)
 
-Open a terminal tab, SSH into the server instance via vagrant ssh nbd_server, and execute the following configuration pipeline:
-1. Install Server Dependencies & Allocate Storage
-Bash
+SSH into the server node:
+```bash
 
+vagrant ssh nbd_server
+```
+
+Install dependencies, allocate a 1GB raw disk image, and configure the NBD exporter:
+```bash
+
+# Install NBD Server
 sudo apt update && sudo apt install nbd-server -y
 
-# Allocate a 1GB dummy raw block storage file image
+# Allocate a 1GB dummy raw block storage file
 sudo dd if=/dev/zero of=/var/nbd-disk.img bs=1M count=1024
-
-# Set permissive read/write boundaries to allow client format operations
 sudo chmod 777 /var/nbd-disk.img
 
-2. Expose the Export Interface
+# Configure the export interface
+echo -e "[export1]\nexportname = /var/nbd-disk.img" | sudo tee -a /etc/nbd-server/config
 
-Append the following storage share export metrics into the system configuration file:
-Bash
-
-sudo nano /etc/nbd-server/config
-
-Add these configuration arguments at the very bottom of the file:
-Ini, TOML
-
-[export1]
-exportname = /var/nbd-disk.img
-
-(Save and exit via Ctrl+O ➔ Enter ➔ Ctrl+X)
-3. Initialize the Exporter Daemon
-Bash
-
+# Restart the daemon to apply changes
 sudo systemctl restart nbd-server
+```
+### Step 3: NBD Client Configuration (nbd_client)
 
-# Verify the network interface assigned to the host-only adapter
-hostname -I
+Open a new terminal tab and SSH into the client node:
+```bash
 
-Note: In this deployment, the verified private interface IP is 192.168.56.10.
-🖥️ Phase 3: NBD Client Configuration (nbd_client)
+vagrant ssh nbd_client
+```
+Install the client package, load the kernel module, and map the remote block storage:
+```bash
 
-Open a separate terminal window/tab, SSH into your client via vagrant ssh nbd_client, and consume the exposed network block drive:
-1. Install Client Packages & Load Kernel Module
-Bash
-
+# Install NBD Client and load the kernel module
 sudo apt update && sudo apt install nbd-client -y
-
-# Inject the network block device module into the running Linux kernel
 sudo modprobe nbd
 
-2. Map and Bind Remote Block Storage
-
-Connect the client machine to the server over the explicit network socket mapping:
-Bash
-
+# Connect to the remote storage server
 sudo nbd-client 192.168.56.10 -N export1 /dev/nbd0
 
-3. Initialize File System Architecture & Mount Drive
-
-Once attached, treat the mapped network block interface exactly like a local hardware disk drive:
-Bash
-
-# Format the attached storage block to standard ext4
+# Format the attached block device to ext4
 sudo mkfs.ext4 /dev/nbd0
 
-# Establish a directory mount target point inside user space
+# Create a mount point and mount the drive
 sudo mkdir -p /mnt/nbd_drive
-
-# Mount the operational network drive
 sudo mount /dev/nbd0 /mnt/nbd_drive
+```
+## 📊 Verification & Status
 
-📊 Phase 4: Verification & Status Inspections
+To verify the health and status of your active NBD connection, run the following commands on the client machine:
 
-You can inspect and confirm the health metrics of your live infrastructure using these terminal pipelines on the client:
-1. Verify Active Partition Mount Capacities
-Bash
+### 1. Verify Mount Status:
+```bash
 
 df -h | grep nbd
+```
+Expected Output: /dev/nbd0 should be mounted on /mnt/nbd_drive with 1.0G capacity.
 
-Expected Output: Displays /dev/nbd0 provisioned with 1.0G capacity assigned smoothly onto /mnt/nbd_drive.
-2. Inspect Netstat Sockets & Topology Matrix
-
-Verify that active raw data packets are passing successfully over TCP socket 10809:
-Bash
+### 2. Inspect Network Topology (TCP Socket 10809):
+```bash
 
 sudo ss -antp | grep 10809
+```
+Expected Output: Shows an ESTAB (Established) connection to 192.168.56.10:10809.
+🛑 Clean Up (Teardown)
 
-Expected Output: Shows an active socket state marked as ESTAB (Established) pointing from your client to 192.168.56.10:10809.
-🛑 Lab Teardown & Safe Disconnection
+To safely unmount the drive and power down the virtual machines:
+```bash
 
-To cleanly undo file-system structures, decouple sockets, and power down VMs safely:
-Bash
-
-# On the Client Terminal:
+# Inside the client node:
 sudo umount /mnt/nbd_drive
 sudo nbd-client -d /dev/nbd0
+exit
 
-# On the Host Machine Project Root:
+# On the host machine:
 vagrant halt
+```
